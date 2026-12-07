@@ -4,16 +4,21 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
+import android.view.ViewConfiguration
+import android.widget.RadioButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -33,6 +38,9 @@ import com.polaroidscanner.app.camera.CameraResolutionInfo
 import com.polaroidscanner.app.databinding.ActivityMainBinding
 import com.polaroidscanner.app.math.CurvedQuad
 import com.polaroidscanner.app.storage.PolaroidStorage
+import com.polaroidscanner.app.update.AppUpdater
+import com.polaroidscanner.app.update.ReleaseInfo
+import com.polaroidscanner.app.update.UpdateCheckResult
 import com.polaroidscanner.app.vision.AspectPreset
 import com.polaroidscanner.app.vision.PolaroidDetector
 import com.polaroidscanner.app.vision.PolaroidDewarper
@@ -42,11 +50,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private enum class Stage {
-        CAMERA, CROP, PREVIEW
+        CAMERA, CROP, PREVIEW, SETTINGS
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -55,6 +65,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentStage: Stage = Stage.CAMERA
     private var rawCaptureFile: File? = null
+    private var burstCaptureFiles: List<File> = emptyList()
     private var previewCropBitmap: Bitmap? = null
     private var dewarpedBitmap: Bitmap? = null
     private var lastResInfo: CameraResolutionInfo? = null
@@ -64,6 +75,10 @@ class MainActivity : AppCompatActivity() {
     private var lastSavedUri: Uri? = null
     private var isSavedCurrentScan: Boolean = false
     private var isPinchingCamera: Boolean = false
+    private var availableRelease: ReleaseInfo? = null
+    private var pendingUpdateApkFile: File? = null
+    private var isCheckingUpdate: Boolean = false
+    private var isDownloadingUpdate: Boolean = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -105,7 +120,26 @@ class MainActivity : AppCompatActivity() {
     ) { success ->
         val file = rawCaptureFile
         if (success && file != null && file.exists() && file.length() > 0L) {
+            burstCaptureFiles = emptyList()
             processRawImageFile(file)
+        }
+    }
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apk = pendingUpdateApkFile
+        if (apk != null && apk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingUpdateApkFile = null
+                launchApkInstaller(apk)
+            } else {
+                Toast.makeText(
+                    this,
+                    "Installationsberechtigung für Updates nicht erteilt.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -120,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         applySystemBarInsets()
 
         rawCaptureFile = File(cacheDir, "capture_raw.jpg")
+        AppUpdater.cleanupOldApks(this)
 
         cameraController = Camera2Controller(
             context = this,
@@ -128,9 +163,10 @@ class MainActivity : AppCompatActivity() {
                 lastResInfo = info
                 runOnUiThread {
                     binding.tvResolutionBadge.text = info.formatCompactBadge()
-                    // Hide redundant 50MP system-camera button if native Camera2 already runs >= 40MP
+                    binding.tvSettingsCameraInfo.text = "Aktive Kamera: ${info.formatDetail()}"
+                    // Hide redundant 50MP system-camera button when native >= 40MP or 50MP SR burst is active
                     binding.btnSystemCam50Mp.visibility =
-                        if (info.megapixels >= 40.0) View.GONE else View.VISIBLE
+                        if (info.megapixels >= 40.0 || info.isSuperRes50Mp) View.GONE else View.VISIBLE
                 }
             },
             onZoomChanged = { zoom ->
@@ -165,12 +201,16 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        updateFolderLabel()
         setupCameraControls()
         setupCropControls()
         setupPreviewControls()
+        setupSettingsControls()
         setupBackNavigation()
         switchStage(Stage.CAMERA)
+
+        if (AppUpdater.isAutoCheckEnabled(this)) {
+            checkForUpdates(userInitiated = false)
+        }
     }
 
     override fun onResume() {
@@ -196,7 +236,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySystemBarInsets() {
-        val topBars = listOf(binding.cameraTopBar, binding.cropTopBar, binding.previewTopBar)
+        val topBars = listOf(
+            binding.cameraTopBar,
+            binding.cropTopBar,
+            binding.previewTopBar,
+            binding.settingsTopBar
+        )
         val bottomBars = listOf(binding.cameraBottomBar, binding.cropBottomBar, binding.previewBottomBar)
 
         val topBasePaddings = topBars.map {
@@ -205,11 +250,23 @@ class MainActivity : AppCompatActivity() {
         val bottomBasePaddings = bottomBars.map {
             intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom)
         }
+        val settingsScrollBaseBottom = binding.settingsScrollView.paddingBottom
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { _, windowInsets ->
             val bars = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val bottomCornerRadiusPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val raw = windowInsets.toWindowInsets()
+                val bl = raw?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+                val br = raw?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+                maxOf(bl, br)
+            } else {
+                0
+            }
+            val cornerBottomSafe = (bottomCornerRadiusPx * 0.85f).roundToInt()
+            val cornerHorizSafe = (bottomCornerRadiusPx * 0.30f).roundToInt()
+
             topBars.forEachIndexed { idx, view ->
                 val base = topBasePaddings[idx]
                 view.setPadding(
@@ -222,14 +279,31 @@ class MainActivity : AppCompatActivity() {
             bottomBars.forEachIndexed { idx, view ->
                 val base = bottomBasePaddings[idx]
                 view.setPadding(
-                    base[0] + bars.left,
+                    base[0] + maxOf(bars.left, cornerHorizSafe),
                     base[1],
-                    base[2] + bars.right,
-                    base[3] + bars.bottom
+                    base[2] + maxOf(bars.right, cornerHorizSafe),
+                    base[3] + maxOf(bars.bottom, cornerBottomSafe)
                 )
             }
+            binding.settingsScrollView.setPadding(
+                binding.settingsScrollView.paddingLeft,
+                binding.settingsScrollView.paddingTop,
+                binding.settingsScrollView.paddingRight,
+                settingsScrollBaseBottom + maxOf(bars.bottom, cornerBottomSafe)
+            )
             windowInsets
         }
+
+        val syncGuideBounds = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val topBottom = binding.cameraTopBar.bottom.toFloat()
+            val bottomDeckHeight = (binding.stageCamera.height - binding.cameraBottomBar.top).toFloat()
+            if (topBottom > 0f && bottomDeckHeight > 0f) {
+                binding.framingGuide.setSafeVerticalBounds(topBottom, bottomDeckHeight)
+            }
+        }
+        binding.cameraTopBar.addOnLayoutChangeListener(syncGuideBounds)
+        binding.cameraBottomBar.addOnLayoutChangeListener(syncGuideBounds)
+
         ViewCompat.requestApplyInsets(binding.rootContainer)
     }
 
@@ -248,6 +322,7 @@ class MainActivity : AppCompatActivity() {
         binding.stageCamera.visibility = if (stage == Stage.CAMERA) View.VISIBLE else View.GONE
         binding.stageCrop.visibility = if (stage == Stage.CROP) View.VISIBLE else View.GONE
         binding.stagePreview.visibility = if (stage == Stage.PREVIEW) View.VISIBLE else View.GONE
+        binding.stageSettings.visibility = if (stage == Stage.SETTINGS) View.VISIBLE else View.GONE
 
         if (stage == Stage.CAMERA) {
             ensureCameraStarted()
@@ -262,6 +337,7 @@ class MainActivity : AppCompatActivity() {
                 when (currentStage) {
                     Stage.PREVIEW -> switchStage(Stage.CROP)
                     Stage.CROP -> switchStage(Stage.CAMERA)
+                    Stage.SETTINGS -> switchStage(Stage.CAMERA)
                     Stage.CAMERA -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -271,13 +347,53 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun isInsideVisibleCameraArea(x: Float, y: Float): Boolean {
+        val previewRect = cameraController.getPreviewContentRect()
+        if (previewRect.width() <= 0f || previewRect.height() <= 0f) return false
+        if (!previewRect.contains(x, y)) return false
+        val topLimit = binding.cameraTopBar.bottom.toFloat()
+        val bottomLimit = binding.cameraBottomBar.top.toFloat()
+        if (bottomLimit > topLimit && (y <= topLimit || y >= bottomLimit)) {
+            return false
+        }
+        return true
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupCameraControls() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var focusDownInPreview = false
+        var focusDownX = 0f
+        var focusDownY = 0f
+
         binding.cameraTextureView.setOnTouchListener { _, event ->
             cameraScaleDetector.onTouchEvent(event)
-            if (event.pointerCount == 1 && !isPinchingCamera && event.actionMasked == MotionEvent.ACTION_UP) {
-                cameraController.focusAt(event.x, event.y)
-                showFocusRing(event.x, event.y)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    focusDownInPreview = isInsideVisibleCameraArea(event.x, event.y)
+                    focusDownX = event.x
+                    focusDownY = event.y
+                }
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_CANCEL -> {
+                    focusDownInPreview = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (focusDownInPreview && hypot(event.x - focusDownX, event.y - focusDownY) > touchSlop) {
+                        focusDownInPreview = false
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (focusDownInPreview &&
+                        !isPinchingCamera &&
+                        event.pointerCount == 1 &&
+                        isInsideVisibleCameraArea(event.x, event.y)
+                    ) {
+                        cameraController.focusAt(event.x, event.y)
+                        showFocusRing(event.x, event.y)
+                    }
+                    focusDownInPreview = false
+                }
             }
             true
         }
@@ -303,8 +419,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        binding.btnFolderPicker.setOnClickListener {
-            showFolderPickerDialog()
+        binding.btnSettings.setOnClickListener {
+            switchStage(Stage.SETTINGS)
         }
 
         binding.btnZoom1x.setOnClickListener { cameraController.setZoomRatio(1.0f) }
@@ -395,25 +511,214 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun updateFolderLabel() {
-        val full = PolaroidStorage.getSelectedDirectory(this)
-        binding.tvFolderLabel.text = full.substringAfterLast('/')
+    private fun setupSettingsControls() {
+        val versionLabel = "v${BuildConfig.VERSION_NAME}"
+        binding.tvSettingsVersionBadge.text = versionLabel
+        binding.tvUpdateCurrentVersion.text = "Installiert: $versionLabel"
+
+        binding.btnSettingsBack.setOnClickListener {
+            switchStage(Stage.CAMERA)
+        }
+
+        val currentDir = PolaroidStorage.getSelectedDirectory(this)
+        binding.tvSettingsFolderSummary.text = currentDir
+
+        val radioGroup = binding.rgFolderOptions
+        radioGroup.removeAllViews()
+        val buttonTint = ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(
+                ContextCompat.getColor(this, R.color.accent_gold),
+                ContextCompat.getColor(this, R.color.text_secondary)
+            )
+        )
+        val textColor = ContextCompat.getColor(this, R.color.text_primary)
+        var checkedId = View.NO_ID
+        PolaroidStorage.KNOWN_POLAROID_DIRS.forEach { dir ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = dir
+                setTextColor(textColor)
+                textSize = 13.5f
+                this.buttonTintList = buttonTint
+                setPadding(10, 14, 10, 14)
+                tag = dir
+            }
+            if (dir == currentDir) {
+                checkedId = rb.id
+            }
+            radioGroup.addView(rb)
+        }
+        if (checkedId != View.NO_ID) {
+            radioGroup.check(checkedId)
+        }
+        radioGroup.setOnCheckedChangeListener { group, id ->
+            val selected = group.findViewById<RadioButton>(id)?.tag as? String ?: return@setOnCheckedChangeListener
+            PolaroidStorage.setSelectedDirectory(this, selected)
+            binding.tvSettingsFolderSummary.text = selected
+        }
+
+        binding.switchAutoUpdate.isChecked = AppUpdater.isAutoCheckEnabled(this)
+        binding.switchAutoUpdate.setOnCheckedChangeListener { _, isChecked ->
+            AppUpdater.setAutoCheckEnabled(this, isChecked)
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForUpdates(userInitiated = true)
+        }
+
+        binding.btnInstallUpdate.setOnClickListener {
+            val release = availableRelease ?: return@setOnClickListener
+            downloadAndInstallUpdate(release)
+        }
     }
 
-    private fun showFolderPickerDialog() {
-        val dirs = PolaroidStorage.KNOWN_POLAROID_DIRS
-        val current = PolaroidStorage.getSelectedDirectory(this)
-        val checkedIdx = dirs.indexOf(current).coerceAtLeast(0)
+    private fun checkForUpdates(userInitiated: Boolean) {
+        if (isCheckingUpdate || isDownloadingUpdate) return
+        isCheckingUpdate = true
+        binding.btnCheckUpdate.isEnabled = false
+        binding.tvUpdateStatus.text = "Suche nach Updates auf GitHub…"
 
-        AlertDialog.Builder(this)
-            .setTitle("Polaroid-Speicherordner")
-            .setSingleChoiceItems(dirs.toTypedArray(), checkedIdx) { dialog, which ->
-                PolaroidStorage.setSelectedDirectory(this, dirs[which])
-                updateFolderLabel()
-                dialog.dismiss()
+        lifecycleScope.launch {
+            val result = AppUpdater.checkForUpdate()
+            isCheckingUpdate = false
+            binding.btnCheckUpdate.isEnabled = true
+
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val release = result.release
+                    availableRelease = release
+                    binding.viewUpdateDot.visibility = View.VISIBLE
+                    binding.tvUpdateStatus.text = "Neue Version verfügbar: ${release.tagName}"
+                    if (release.notes.isNotBlank()) {
+                        binding.tvUpdateNotes.text = release.notes
+                        binding.tvUpdateNotes.visibility = View.VISIBLE
+                    } else {
+                        binding.tvUpdateNotes.visibility = View.GONE
+                    }
+                    binding.btnInstallUpdate.visibility = View.VISIBLE
+                    binding.btnInstallUpdate.text = "Version ${release.tagName} herunterladen & installieren"
+
+                    if (!userInitiated) {
+                        promptUpdateDialog(release)
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    availableRelease = null
+                    binding.viewUpdateDot.visibility = View.GONE
+                    binding.btnInstallUpdate.visibility = View.GONE
+                    binding.tvUpdateNotes.visibility = View.GONE
+                    binding.tvUpdateStatus.text = "Aktuell installiert (v${result.currentVersion}). Kein Update verfügbar."
+                    if (userInitiated) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Du hast bereits die neueste Version (v${result.currentVersion}).",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    binding.tvUpdateStatus.text = "Update-Prüfung fehlgeschlagen: ${result.message}"
+                    if (userInitiated) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Update-Prüfung fehlgeschlagen: ${result.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
-            .setNegativeButton("Abbrechen", null)
+        }
+    }
+
+    private fun promptUpdateDialog(release: ReleaseInfo) {
+        if (isFinishing || isDestroyed) return
+        val msg = buildString {
+            append("Neue Version ${release.tagName} ist auf GitHub verfügbar.")
+            if (release.notes.isNotBlank()) {
+                append("\n\n")
+                append(release.notes)
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Update verfügbar")
+            .setMessage(msg)
+            .setPositiveButton("Jetzt aktualisieren") { _, _ ->
+                downloadAndInstallUpdate(release)
+            }
+            .setNegativeButton("Später", null)
             .show()
+    }
+
+    private fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        if (isDownloadingUpdate) return
+        isDownloadingUpdate = true
+        binding.btnCheckUpdate.isEnabled = false
+        binding.btnInstallUpdate.isEnabled = false
+        binding.progressUpdateDownload.visibility = View.VISIBLE
+        binding.progressUpdateDownload.progress = 0
+        binding.tvUpdateStatus.text = "Lade ${release.tagName} herunter…"
+
+        lifecycleScope.launch {
+            val res = AppUpdater.downloadApk(this@MainActivity, release) { pct ->
+                runOnUiThread {
+                    binding.progressUpdateDownload.progress = pct
+                    binding.tvUpdateStatus.text = "Lade ${release.tagName} herunter… $pct%"
+                }
+            }
+            isDownloadingUpdate = false
+            binding.btnCheckUpdate.isEnabled = true
+            binding.btnInstallUpdate.isEnabled = true
+
+            res.onSuccess { apkFile ->
+                binding.progressUpdateDownload.visibility = View.GONE
+                binding.tvUpdateStatus.text = "Download abgeschlossen (${release.tagName}). Starte Installation…"
+                installDownloadedApk(apkFile)
+            }.onFailure { err ->
+                binding.progressUpdateDownload.visibility = View.GONE
+                binding.tvUpdateStatus.text = "Download fehlgeschlagen: ${err.message}"
+                Toast.makeText(
+                    this@MainActivity,
+                    "Download fehlgeschlagen: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingUpdateApkFile = apkFile
+            AlertDialog.Builder(this)
+                .setTitle("Installation erlauben")
+                .setMessage("Bitte erlaube Polaroid Scanner in den Systemeinstellungen das Installieren von App-Updates.")
+                .setPositiveButton("Einstellungen öffnen") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    unknownSourcesLauncher.launch(intent)
+                }
+                .setNegativeButton("Abbrechen", null)
+                .show()
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            startActivity(AppUpdater.createInstallIntent(this, apkFile))
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Installer konnte nicht gestartet werden: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun captureFromCamera() {
@@ -425,6 +730,43 @@ class MainActivity : AppCompatActivity() {
             windowManager.defaultDisplay.rotation
         }
 
+        if (cameraController.isSuperResBurstMode()) {
+            val burstFiles = listOf(
+                targetFile,
+                File(cacheDir, "capture_burst_1.jpg"),
+                File(cacheDir, "capture_burst_2.jpg"),
+                File(cacheDir, "capture_burst_3.jpg")
+            )
+            setLoading(true, "50MP Super-Res Aufnahme (1/${burstFiles.size})…")
+            cameraController.capturePhotoBurst(
+                outputFiles = burstFiles,
+                displayRotation = displayRot,
+                onProgress = { idx, total ->
+                    runOnUiThread {
+                        setLoading(true, "50MP Super-Res Aufnahme ($idx/$total)…")
+                    }
+                },
+                callback = { result ->
+                    runOnUiThread {
+                        result.onSuccess { files ->
+                            burstCaptureFiles = files
+                            processRawImageFile(files.first())
+                        }.onFailure { err ->
+                            burstCaptureFiles = emptyList()
+                            setLoading(false)
+                            Toast.makeText(
+                                this,
+                                "Aufnahme fehlgeschlagen: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            )
+            return
+        }
+
+        burstCaptureFiles = emptyList()
         setLoading(true, "Nehme Polaroid auf…")
         cameraController.capturePhoto(targetFile, displayRot) { result ->
             runOnUiThread {
@@ -444,6 +786,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun importGalleryUri(uri: Uri) {
         val targetFile = rawCaptureFile ?: return
+        burstCaptureFiles = emptyList()
         setLoading(true, "Lade Bild…")
         lifecycleScope.launch {
             try {
@@ -553,17 +896,32 @@ class MainActivity : AppCompatActivity() {
     private fun runDewarp(quad: CurvedQuad) {
         val file = rawCaptureFile ?: return
         val preset = selectedAspectPreset()
-        setLoading(true, "Entzerre in voller Auflösung…")
+        val useMultiFrame = burstCaptureFiles.size >= 2
+        setLoading(
+            true,
+            if (useMultiFrame) "50MP Super-Res Fusion & Entzerrung…"
+            else "Entzerre in voller Auflösung…"
+        )
 
         lifecycleScope.launch {
             try {
-                val resultBmp = PolaroidDewarper.dewarp(
-                    imageFile = file,
-                    normalizedQuad = quad,
-                    aspectPreset = preset,
-                    enhance = enhanceEnabled,
-                    extraRotationSteps = extraRotationSteps
-                )
+                val resultBmp = if (useMultiFrame) {
+                    PolaroidDewarper.dewarpMultiFrame(
+                        imageFiles = burstCaptureFiles,
+                        normalizedQuad = quad,
+                        aspectPreset = preset,
+                        enhance = enhanceEnabled,
+                        extraRotationSteps = extraRotationSteps
+                    )
+                } else {
+                    PolaroidDewarper.dewarp(
+                        imageFile = file,
+                        normalizedQuad = quad,
+                        aspectPreset = preset,
+                        enhance = enhanceEnabled,
+                        extraRotationSteps = extraRotationSteps
+                    )
+                }
 
                 val oldBmp = dewarpedBitmap
                 binding.ivDewarpedPreview.setImageBitmap(resultBmp)

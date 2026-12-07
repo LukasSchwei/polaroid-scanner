@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,12 +13,30 @@ android {
         applicationId = "com.polaroidscanner.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystoreFile = file("${System.getProperty("user.home")}/.android/polaroid-scanner.jks")
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = "polaroid_release_key"
+                keyAlias = "polaroid"
+                keyPassword = "polaroid_release_key"
+            }
+        }
     }
 
     buildTypes {
         release {
+            val keystoreFile = file("${System.getProperty("user.home")}/.android/polaroid-scanner.jks")
+            signingConfig = if (keystoreFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -36,6 +56,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 
@@ -48,4 +69,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+tasks.withType<Test>().configureEach {
+    timeout.set(Duration.ofSeconds(60))
 }

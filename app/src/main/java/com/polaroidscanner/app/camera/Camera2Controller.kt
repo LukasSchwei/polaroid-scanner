@@ -2,6 +2,7 @@ package com.polaroidscanner.app.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
@@ -17,6 +18,8 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
 import android.os.Build
@@ -29,6 +32,7 @@ import android.view.Surface
 import android.view.TextureView
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -37,24 +41,28 @@ data class CameraResolutionInfo(
     val cameraId: String,
     val width: Int,
     val height: Int,
-    val isUltraHighRes: Boolean
+    val isUltraHighRes: Boolean,
+    val isSuperRes50Mp: Boolean = false
 ) {
     val megapixels: Double
         get() = (width.toLong() * height.toLong()) / 1_000_000.0
 
     fun formatCompactBadge(): String {
+        if (isSuperRes50Mp) return "50 MP SR"
         val mp = megapixels.roundToInt().coerceAtLeast(1)
         return "$mp MP"
     }
 
     fun formatDetail(): String {
+        if (isSuperRes50Mp) {
+            return "50 MP Super-Res (4× ${width}×${height} Burst-Fusion)"
+        }
         val mp = megapixels.roundToInt().coerceAtLeast(1)
         return "$mp MP (${width}×${height})"
     }
 }
 
 private enum class ResolutionTier {
-    VENDOR_HIGH_RES,
     ULTRA_HIGH_RES_MAX_MAP,
     STANDARD_HIGH_RES,
     STANDARD_OUTPUT
@@ -74,6 +82,7 @@ class Camera2Controller(
 ) {
     companion object {
         private const val TAG = "Camera2Controller"
+        private const val HAL_PIXEL_FORMAT_BLOB = 33
         private val ORIENTATIONS = SparseIntArray().apply {
             append(Surface.ROTATION_0, 90)
             append(Surface.ROTATION_90, 0)
@@ -99,6 +108,7 @@ class Camera2Controller(
 
     private var candidates: List<CaptureCandidate> = emptyList()
     private var candidateIndex: Int = 0
+    private var hasVendorHighResSensor: Boolean = false
 
     private var torchEnabled: Boolean = false
     private var zoomRatio: Float = 1.0f
@@ -107,10 +117,15 @@ class Camera2Controller(
 
     private var isOpening: Boolean = false
     private var isStarted: Boolean = false
+    private val previewContentRect = RectF()
 
     @Volatile
     private var pendingCaptureCallback: ((Result<File>) -> Unit)? = null
     private var pendingCaptureFile: File? = null
+
+    fun getPreviewContentRect(): RectF = RectF(previewContentRect)
+
+    fun isSuperResBurstMode(): Boolean = getCurrentResolutionInfo()?.isSuperRes50Mp == true
 
     fun start() {
         if (isStarted) return
@@ -152,18 +167,23 @@ class Camera2Controller(
     fun getCurrentResolutionInfo(): CameraResolutionInfo? {
         val id = activeCameraId ?: return null
         val cand = candidates.getOrNull(candidateIndex) ?: return null
+        val pixels = cand.size.width.toLong() * cand.size.height.toLong()
+        val nativeUltra = cand.tier == ResolutionTier.ULTRA_HIGH_RES_MAX_MAP && pixels >= 35_000_000L
+        val superRes = !nativeUltra && hasVendorHighResSensor && pixels >= 10_000_000L
         return CameraResolutionInfo(
             cameraId = id,
             width = cand.size.width,
             height = cand.size.height,
-            isUltraHighRes = cand.tier == ResolutionTier.ULTRA_HIGH_RES_MAX_MAP ||
-                cand.tier == ResolutionTier.VENDOR_HIGH_RES
+            isUltraHighRes = nativeUltra,
+            isSuperRes50Mp = superRes
         )
     }
 
     fun focusAt(viewX: Float, viewY: Float) {
         val session = captureSession ?: return
         val chars = activeCharacteristics ?: return
+        if (textureView.width <= 0 || textureView.height <= 0) return
+        if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
         val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val builder = previewRequestBuilder ?: return
         val handler = backgroundHandler ?: return
@@ -336,6 +356,52 @@ class Camera2Controller(
         }
     }
 
+    /**
+     * Captures a rapid multi-frame burst at the sensor's highest un-clamped Camera2 resolution
+     * (e.g. 4x 4080x3060 on Samsung's 50MP IMX906) for sub-pixel Super-Resolution fusion.
+     */
+    fun capturePhotoBurst(
+        outputFiles: List<File>,
+        displayRotation: Int,
+        onProgress: (captured: Int, total: Int) -> Unit,
+        callback: (Result<List<File>>) -> Unit
+    ) {
+        if (outputFiles.isEmpty()) {
+            callback(Result.failure(IllegalArgumentException("Keine Zieldateien angegeben.")))
+            return
+        }
+        val captured = ArrayList<File>(outputFiles.size)
+        val total = outputFiles.size
+
+        fun captureNext(index: Int) {
+            if (index >= total) {
+                callback(Result.success(captured))
+                return
+            }
+            onProgress(index + 1, total)
+            capturePhoto(outputFiles[index], displayRotation) { res ->
+                res.onSuccess { file ->
+                    captured.add(file)
+                    val handler = backgroundHandler
+                    if (index + 1 < total && handler != null) {
+                        handler.postDelayed({ captureNext(index + 1) }, 55L)
+                    } else {
+                        captureNext(index + 1)
+                    }
+                }.onFailure { err ->
+                    if (captured.isNotEmpty()) {
+                        Log.w(TAG, "Burst frame ${index + 1}/$total failed, continuing with ${captured.size} frames: ${err.message}")
+                        callback(Result.success(captured))
+                    } else {
+                        callback(Result.failure(err))
+                    }
+                }
+            }
+        }
+
+        captureNext(0)
+    }
+
     private val surfaceTextureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
             if (isStarted) {
@@ -398,12 +464,6 @@ class Camera2Controller(
             }
         }
 
-        // Tier 0: Samsung vendor high-resolution picture stream configurations (e.g. 50MP 8160x6120)
-        val vendorSizes = querySamsungVendorJpegSizes(chars)
-        if (vendorSizes.isNotEmpty()) {
-            addSizes(vendorSizes.toTypedArray(), ResolutionTier.VENDOR_HIGH_RES)
-        }
-
         // Tier 1: Standard Android 12+ ultra-high-resolution sensor mode
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
@@ -424,7 +484,11 @@ class Camera2Controller(
             }
         }
 
-        // Tier 2 & 3: Standard StreamConfigurationMap
+        // Tier 2 & 3: Standard StreamConfigurationMap (un-clamped native sensor output, e.g. 4080x3060)
+        // Note: Passing Samsung-only vendor sizes (like 8160x6120) directly to ImageReader on non-system
+        // packages causes Android's CameraDeviceClient to silently clamp Stream[1] down to 1920x1440.
+        // Instead, we detect Samsung's 50MP sensor via querySamsungVendorJpegSizes() and run 4-frame
+        // sub-pixel Super-Resolution burst fusion on full un-clamped 4080x3060 frames.
         val stdMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         if (stdMap != null) {
             addSizes(stdMap.getHighResolutionOutputSizes(ImageFormat.JPEG), ResolutionTier.STANDARD_HIGH_RES)
@@ -442,7 +506,8 @@ class Camera2Controller(
         val keyNames = listOf(
             "samsung.android.scaler.availablePictureStreamConfigurations",
             "samsung.android.scaler.availableTetraPictureStreamConfigurations",
-            "samsung.android.scaler.availableFullPictureStreamConfigurations"
+            "samsung.android.scaler.availableFullPictureStreamConfigurations",
+            "samsung.android.scaler.availableFullTetraPictureStreamConfigurations"
         )
         for (name in keyNames) {
             try {
@@ -454,7 +519,8 @@ class Camera2Controller(
                     val w = raw[i + 1]
                     val h = raw[i + 2]
                     val isInput = raw[i + 3]
-                    if (format == ImageFormat.JPEG && isInput == 0 && w >= 4000 && h >= 3000) {
+                    val isJpegOrBlob = format == HAL_PIXEL_FORMAT_BLOB || format == ImageFormat.JPEG
+                    if (isJpegOrBlob && isInput == 0 && w >= 4000 && h >= 3000) {
                         val pixels = w.toLong() * h.toLong()
                         if (pixels > 20_000_000L) {
                             result.add(Size(w, h))
@@ -485,6 +551,7 @@ class Camera2Controller(
             val chars = cameraManager.getCameraCharacteristics(camId)
             activeCameraId = camId
             activeCharacteristics = chars
+            hasVendorHighResSensor = querySamsungVendorJpegSizes(chars).isNotEmpty()
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             candidates = cands
             candidateIndex = 0
@@ -569,7 +636,10 @@ class Camera2Controller(
             return
         }
 
-        Log.i(TAG, "Trying session tier=${cand.tier} size=${cand.size.width}x${cand.size.height}")
+        Log.i(
+            TAG,
+            "Trying session cam=$activeCameraId tier=${cand.tier} size=${cand.size.width}x${cand.size.height} vendor50mp=$hasVendorHighResSensor"
+        )
 
         try {
             captureSession?.close()
@@ -596,6 +666,9 @@ class Camera2Controller(
                     val buffer = image.planes[0].buffer
                     val bytes = ByteArray(buffer.remaining())
                     buffer.get(bytes)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    Log.i(TAG, "Captured JPEG: ${bounds.outWidth}x${bounds.outHeight} (${bytes.size / 1024} KB)")
                     if (file != null) {
                         FileOutputStream(file).use { it.write(bytes) }
                         cb?.invoke(Result.success(file))
@@ -610,68 +683,92 @@ class Camera2Controller(
             }, handler)
             imageReader = reader
 
-            @Suppress("DEPRECATION")
-            device.createCaptureSession(
-                listOf(previewSurface, reader.surface),
-                object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(session: CameraCaptureSession) {
-                        if (cameraDevice == null) {
-                            session.close()
-                            onReady?.invoke(false)
-                            return
-                        }
-                        Log.i(TAG, "Session configured OK: tier=${cand.tier} ${cand.size.width}x${cand.size.height}")
-                        captureSession = session
-                        try {
-                            val previewBuilder =
-                                device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                            previewBuilder.addTarget(previewSurface)
-                            previewBuilder.set(
-                                CaptureRequest.CONTROL_AF_MODE,
-                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                            )
-                            previewBuilder.set(
-                                CaptureRequest.CONTROL_AE_MODE,
-                                CaptureRequest.CONTROL_AE_MODE_ON
-                            )
-                            previewBuilder.set(
-                                CaptureRequest.FLASH_MODE,
-                                if (torchEnabled) CaptureRequest.FLASH_MODE_TORCH
-                                else CaptureRequest.FLASH_MODE_OFF
-                            )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                previewBuilder.set(
-                                    CaptureRequest.SENSOR_PIXEL_MODE,
-                                    CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT
-                                )
-                            }
-                            applyZoomToBuilder(previewBuilder)
-                            previewRequestBuilder = previewBuilder
-                            session.setRepeatingRequest(previewBuilder.build(), null, handler)
-
-                            getCurrentResolutionInfo()?.let { info ->
-                                onResolutionChanged(info)
-                            }
-                            onReady?.invoke(true)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed starting preview", e)
-                            onReady?.invoke(false)
-                        }
+            val stateCallback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (cameraDevice == null) {
+                        session.close()
+                        onReady?.invoke(false)
+                        return
                     }
-
-                    override fun onConfigureFailed(session: CameraCaptureSession) {
-                        Log.w(TAG, "Session configure failed for tier=${cand.tier} ${cand.size}")
-                        if (candidateIndex + 1 < candidates.size) {
-                            candidateIndex++
-                            createCaptureSessionInternal(onReady)
-                        } else {
-                            onError("Kamerasitzung konnte nicht konfiguriert werden.")
-                            onReady?.invoke(false)
+                    Log.i(
+                        TAG,
+                        "Session configured OK: cam=$activeCameraId tier=${cand.tier} ${cand.size.width}x${cand.size.height} superRes50Mp=${isSuperResBurstMode()}"
+                    )
+                    captureSession = session
+                    try {
+                        val previewBuilder =
+                            device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                        previewBuilder.addTarget(previewSurface)
+                        previewBuilder.set(
+                            CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                        )
+                        previewBuilder.set(
+                            CaptureRequest.CONTROL_AE_MODE,
+                            CaptureRequest.CONTROL_AE_MODE_ON
+                        )
+                        previewBuilder.set(
+                            CaptureRequest.FLASH_MODE,
+                            if (torchEnabled) CaptureRequest.FLASH_MODE_TORCH
+                            else CaptureRequest.FLASH_MODE_OFF
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            previewBuilder.set(
+                                CaptureRequest.SENSOR_PIXEL_MODE,
+                                CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT
+                            )
                         }
+                        applyZoomToBuilder(previewBuilder)
+                        previewRequestBuilder = previewBuilder
+                        session.setRepeatingRequest(previewBuilder.build(), null, handler)
+
+                        getCurrentResolutionInfo()?.let { info ->
+                            onResolutionChanged(info)
+                        }
+                        onReady?.invoke(true)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed starting preview", e)
+                        onReady?.invoke(false)
                     }
-                },
-                handler
-            )
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    Log.w(TAG, "Session configure failed for tier=${cand.tier} ${cand.size}")
+                    if (candidateIndex + 1 < candidates.size) {
+                        candidateIndex++
+                        createCaptureSessionInternal(onReady)
+                    } else {
+                        onError("Kamerasitzung konnte nicht konfiguriert werden.")
+                        onReady?.invoke(false)
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val previewOut = OutputConfiguration(previewSurface)
+                val captureOut = OutputConfiguration(reader.surface)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    cand.tier == ResolutionTier.ULTRA_HIGH_RES_MAX_MAP
+                ) {
+                    previewOut.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT)
+                    captureOut.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+                }
+                val executor = Executor { runnable -> handler.post(runnable) }
+                val sessionConfig = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    listOf(previewOut, captureOut),
+                    executor,
+                    stateCallback
+                )
+                device.createCaptureSession(sessionConfig)
+            } else {
+                @Suppress("DEPRECATION")
+                device.createCaptureSession(
+                    listOf(previewSurface, reader.surface),
+                    stateCallback,
+                    handler
+                )
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Exception creating session for tier=${cand.tier} ${cand.size}", e)
             if (candidateIndex + 1 < candidates.size) {
@@ -745,6 +842,8 @@ class Camera2Controller(
 
         val matrix = Matrix()
         matrix.setScale(scaleX, scaleY, viewRect.centerX(), viewRect.centerY())
+        previewContentRect.set(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+        matrix.mapRect(previewContentRect)
         textureView.setTransform(matrix)
     }
 

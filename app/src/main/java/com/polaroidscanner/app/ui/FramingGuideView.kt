@@ -47,14 +47,26 @@ class FramingGuideView @JvmOverloads constructor(
     }
 
     private val frameRect = RectF()
+    private var topMarginPx: Float = 100f * density
+    private var bottomMarginPx: Float = 170f * density
+
+    fun setSafeVerticalBounds(topPx: Float, bottomPx: Float) {
+        val nextTop = topPx.coerceAtLeast(48f * density)
+        val nextBottom = bottomPx.coerceAtLeast(120f * density)
+        if (nextTop != topMarginPx || nextBottom != bottomMarginPx) {
+            topMarginPx = nextTop
+            bottomMarginPx = nextBottom
+            invalidate()
+        }
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
         val ratio = 88f / 107f
-        val topMargin = 100f * density
-        val bottomMargin = 170f * density
+        val topMargin = topMarginPx
+        val bottomMargin = bottomMarginPx
         val availH = (height - topMargin - bottomMargin).coerceAtLeast(120f * density)
         val maxH = availH * 0.88f
         val maxW = width * 0.78f
