@@ -81,7 +81,8 @@ class Camera2Controller(
     private val textureView: TextureView,
     private val onResolutionChanged: (CameraResolutionInfo) -> Unit,
     private val onZoomChanged: (Float) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onPreviewBoundsChanged: ((RectF) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "Camera2Controller"
@@ -756,6 +757,7 @@ class Camera2Controller(
         previewContentRect.set(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
         matrix.mapRect(previewContentRect)
         textureView.setTransform(matrix)
+        onPreviewBoundsChanged?.invoke(RectF(previewContentRect))
     }
 
     private fun closeCamera() {

@@ -47,15 +47,11 @@ class FramingGuideView @JvmOverloads constructor(
     }
 
     private val frameRect = RectF()
-    private var topMarginPx: Float = 100f * density
-    private var bottomMarginPx: Float = 170f * density
+    private val previewBounds = RectF()
 
-    fun setSafeVerticalBounds(topPx: Float, bottomPx: Float) {
-        val nextTop = topPx.coerceAtLeast(48f * density)
-        val nextBottom = bottomPx.coerceAtLeast(120f * density)
-        if (nextTop != topMarginPx || nextBottom != bottomMarginPx) {
-            topMarginPx = nextTop
-            bottomMarginPx = nextBottom
+    fun setPreviewBounds(bounds: RectF) {
+        if (previewBounds != bounds) {
+            previewBounds.set(bounds)
             invalidate()
         }
     }
@@ -65,17 +61,19 @@ class FramingGuideView @JvmOverloads constructor(
         if (width <= 0 || height <= 0) return
 
         val ratio = 88f / 107f
-        val topMargin = topMarginPx
-        val bottomMargin = bottomMarginPx
-        val availH = (height - topMargin - bottomMargin).coerceAtLeast(120f * density)
-        val maxH = availH * 0.88f
-        val maxW = width * 0.78f
+        val leftBound = if (previewBounds.width() > 0f) previewBounds.left else 0f
+        val topBound = if (previewBounds.height() > 0f) previewBounds.top else 0f
+        val availW = if (previewBounds.width() > 0f) previewBounds.width() else width.toFloat()
+        val availH = if (previewBounds.height() > 0f) previewBounds.height() else height.toFloat()
+
+        val maxH = (availH * 0.84f).coerceAtLeast(100f * density)
+        val maxW = (availW * 0.80f).coerceAtLeast(100f * density)
 
         val guideW = min(maxW, maxH * ratio)
         val guideH = guideW / ratio
 
-        val left = (width - guideW) * 0.5f
-        val top = topMargin + (availH - guideH) * 0.5f
+        val left = leftBound + (availW - guideW) * 0.5f
+        val top = topBound + (availH - guideH) * 0.5f
         val right = left + guideW
         val bottom = top + guideH
 

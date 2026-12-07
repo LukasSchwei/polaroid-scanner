@@ -176,6 +176,11 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
+            },
+            onPreviewBoundsChanged = { rect ->
+                binding.framingGuide.post {
+                    binding.framingGuide.setPreviewBounds(rect)
+                }
             }
         )
 
@@ -292,16 +297,6 @@ class MainActivity : AppCompatActivity() {
             windowInsets
         }
 
-        val syncGuideBounds = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val topBottom = binding.cameraTopBar.bottom.toFloat()
-            val bottomDeckHeight = (binding.stageCamera.height - binding.cameraBottomBar.top).toFloat()
-            if (topBottom > 0f && bottomDeckHeight > 0f) {
-                binding.framingGuide.setSafeVerticalBounds(topBottom, bottomDeckHeight)
-            }
-        }
-        binding.cameraTopBar.addOnLayoutChangeListener(syncGuideBounds)
-        binding.cameraBottomBar.addOnLayoutChangeListener(syncGuideBounds)
-
         ViewCompat.requestApplyInsets(binding.rootContainer)
     }
 
@@ -347,14 +342,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isInsideVisibleCameraArea(x: Float, y: Float): Boolean {
         val previewRect = cameraController.getPreviewContentRect()
-        if (previewRect.width() <= 0f || previewRect.height() <= 0f) return false
-        if (!previewRect.contains(x, y)) return false
-        val topLimit = binding.cameraTopBar.bottom.toFloat()
-        val bottomLimit = binding.cameraBottomBar.top.toFloat()
-        if (bottomLimit > topLimit && (y <= topLimit || y >= bottomLimit)) {
-            return false
-        }
-        return true
+        return previewRect.width() > 0f && previewRect.height() > 0f && previewRect.contains(x, y)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -949,9 +937,8 @@ class MainActivity : AppCompatActivity() {
                 binding.ivLastSaved.setImageBitmap(bmp)
                 binding.ivLastSaved.visibility = View.VISIBLE
                 binding.tvLastSavedLabel.visibility = View.VISIBLE
-                binding.tvSavedBanner.text = "Gespeichert: ${saved.displayPath}"
-                binding.tvSavedBanner.visibility = View.VISIBLE
-                binding.btnSave.text = "Gespeichert ✓ (Nächstes scannen)"
+                binding.tvSavedBanner.visibility = View.GONE
+                binding.btnSave.text = "Gespeichert"
 
                 setLoading(false)
             } catch (e: Exception) {

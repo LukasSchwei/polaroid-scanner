@@ -7,38 +7,20 @@
     android:background="@color/bg_primary">
 
     <!-- ==================== STAGE 1: CAMERA ==================== -->
-    <FrameLayout
+    <LinearLayout
         android:id="@+id/stageCamera"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="@color/bg_primary"
+        android:orientation="vertical"
         android:visibility="visible">
-
-        <TextureView
-            android:id="@+id/cameraTextureView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <com.polaroidscanner.app.ui.FramingGuideView
-            android:id="@+id/framingGuide"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clickable="false"
-            android:focusable="false" />
-
-        <!-- Tap-to-focus visual ring -->
-        <View
-            android:id="@+id/focusRing"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
-            android:background="@drawable/bg_focus_ring"
-            android:visibility="gone" />
 
         <!-- Compact Top HUD with Settings gear anchored top-right -->
         <LinearLayout
             android:id="@+id/cameraTopBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="top"
+            android:background="@color/bg_primary"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -119,12 +101,39 @@
             </FrameLayout>
         </LinearLayout>
 
+        <!-- Unobstructed Full Camera Viewport -->
+        <FrameLayout
+            android:id="@+id/cameraViewport"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <TextureView
+                android:id="@+id/cameraTextureView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.polaroidscanner.app.ui.FramingGuideView
+                android:id="@+id/framingGuide"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false" />
+
+            <!-- Tap-to-focus visual ring -->
+            <View
+                android:id="@+id/focusRing"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:background="@drawable/bg_focus_ring"
+                android:visibility="gone" />
+        </FrameLayout>
+
         <!-- Bottom Camera Deck -->
         <LinearLayout
             android:id="@+id/cameraBottomBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="bottom"
             android:background="@drawable/bg_bottom_deck"
             android:clickable="true"
             android:focusable="true"
@@ -267,7 +276,7 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-    </FrameLayout>
+    </LinearLayout>
 
     <!-- ==================== STAGE 2: CROP & CURVE ==================== -->
     <LinearLayout
