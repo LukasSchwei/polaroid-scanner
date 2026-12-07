@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Warm Analog Darkroom Palette -->
+    <color name="bg_primary">#121110</color>
+    <color name="bg_surface">#1C1A18</color>
+    <color name="bg_elevated">#282522</color>
+    <color name="bg_scrim">#D9121110</color>
+
+    <color name="text_primary">#F6F2EB</color>
+    <color name="text_secondary">#A8A095</color>
+    <color name="text_on_accent">#181614</color>
+
+    <!-- Warm Polaroid Accents -->
+    <color name="accent_ivory">#F5EFE6</color>
+    <color name="accent_gold">#F4CA64</color>
+    <color name="accent_coral">#EE735C</color>
+    <color name="accent_sage">#67C99A</color>
+    <color name="accent_sage_bg">#1C3127</color>
+
+    <!-- Classic Polaroid Spectrum (subtle accents) -->
+    <color name="polaroid_red">#E5534B</color>
+    <color name="polaroid_orange">#F08B49</color>
+    <color name="polaroid_yellow">#F3C754</color>
+    <color name="polaroid_green">#57B885</color>
+    <color name="polaroid_blue">#5698D4</color>
+
+    <color name="divider">#35312D</color>
+    <color name="pill_stroke">#2EFFFFFF</color>
+    <color name="ic_launcher_background">#1B1917</color>
+</resources>

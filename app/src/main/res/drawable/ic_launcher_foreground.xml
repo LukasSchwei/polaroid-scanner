@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Minimalist Polaroid card -->
+    <path
+        android:fillColor="#F6F2EB"
+        android:pathData="M34,25 L74,25 Q77,25 77,28 L77,80 Q77,83 74,83 L34,83 Q31,83 31,80 L31,28 Q31,25 34,25 Z" />
+
+    <!-- Clean dark square photo cutout -->
+    <path
+        android:fillColor="#1B1917"
+        android:pathData="M37,31 L71,31 Q72,31 72,32 L72,66 Q72,67 71,67 L37,67 Q36,67 36,66 L36,32 Q36,31 37,31 Z" />
+
+    <!-- Minimal classic Polaroid accent stripe -->
+    <path android:fillColor="#E5534B" android:pathData="M44,74 L48,74 L48,77 L44,77 Z" />
+    <path android:fillColor="#F08B49" android:pathData="M48,74 L52,74 L52,77 L48,77 Z" />
+    <path android:fillColor="#F3C754" android:pathData="M52,74 L56,74 L56,77 L52,77 Z" />
+    <path android:fillColor="#57B885" android:pathData="M56,74 L60,74 L60,77 L56,77 Z" />
+    <path android:fillColor="#5698D4" android:pathData="M60,74 L64,74 L64,77 L60,77 Z" />
+</vector>
