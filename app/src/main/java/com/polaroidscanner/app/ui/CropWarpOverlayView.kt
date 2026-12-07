@@ -182,7 +182,16 @@ class CropWarpOverlayView @JvmOverloads constructor(
     private val loupeCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#EE735C")
         style = Paint.Style.STROKE
-        strokeWidth = 1.6f * density
+        strokeWidth = 1.15f * density
+    }
+    private val loupeBoundaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(135, 244, 202, 100)
+        style = Paint.Style.STROKE
+        strokeWidth = (0.75f * density) / loupeZoom
+        pathEffect = DashPathEffect(
+            floatArrayOf((3f * density) / loupeZoom, (3f * density) / loupeZoom),
+            0f
+        )
     }
 
     private val boundaryPath = Path()
@@ -453,12 +462,15 @@ class CropWarpOverlayView @JvmOverloads constructor(
 
         canvas.drawBitmap(bmp, null, imageRect, bitmapPaint)
         buildCurvedBoundaryPath(viewSurface, boundaryPath)
-        canvas.drawPath(boundaryPath, borderPaint)
+        canvas.drawPath(boundaryPath, loupeBoundaryPaint)
         canvas.restore()
 
+        val gap = 2.5f * density
         val cross = 10f * density
-        canvas.drawLine(cx - cross, cy, cx + cross, cy, loupeCrossPaint)
-        canvas.drawLine(cx, cy - cross, cx, cy + cross, loupeCrossPaint)
+        canvas.drawLine(cx - cross, cy, cx - gap, cy, loupeCrossPaint)
+        canvas.drawLine(cx + gap, cy, cx + cross, cy, loupeCrossPaint)
+        canvas.drawLine(cx, cy - cross, cx, cy - gap, loupeCrossPaint)
+        canvas.drawLine(cx, cy + gap, cx, cy + cross, loupeCrossPaint)
         canvas.drawCircle(cx, cy, loupeRadiusPx, loupeShadowPaint)
         canvas.drawCircle(cx, cy, loupeRadiusPx, loupeBorderPaint)
     }

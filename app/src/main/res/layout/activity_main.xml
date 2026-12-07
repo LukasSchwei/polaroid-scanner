@@ -373,19 +373,6 @@
             android:layout_height="1dp"
             android:background="@color/divider" />
 
-        <TextView
-            android:id="@+id/tvCropHint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/bg_primary"
-            android:paddingHorizontal="14dp"
-            android:paddingTop="6dp"
-            android:paddingBottom="2dp"
-            android:text="● Gold: Ecken · ● Koralle: Wölbung · 2 Finger: Zoom"
-            android:textAlignment="center"
-            android:textColor="@color/text_secondary"
-            android:textSize="11.5sp" />
-
         <com.polaroidscanner.app.ui.CropWarpOverlayView
             android:id="@+id/cropOverlay"
             android:layout_width="match_parent"

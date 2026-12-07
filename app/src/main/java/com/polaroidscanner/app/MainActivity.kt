@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.SpannableStringBuilder
 import android.view.MotionEvent
 import android.view.RoundedCorner
 import android.view.ScaleGestureDetector
@@ -39,6 +40,7 @@ import com.polaroidscanner.app.databinding.ActivityMainBinding
 import com.polaroidscanner.app.math.CurvedQuad
 import com.polaroidscanner.app.storage.PolaroidStorage
 import com.polaroidscanner.app.update.AppUpdater
+import com.polaroidscanner.app.update.MarkdownRenderer
 import com.polaroidscanner.app.update.ReleaseInfo
 import com.polaroidscanner.app.update.UpdateCheckResult
 import com.polaroidscanner.app.vision.AspectPreset
@@ -580,7 +582,7 @@ class MainActivity : AppCompatActivity() {
                     binding.viewUpdateDot.visibility = View.VISIBLE
                     binding.tvUpdateStatus.text = "Neue Version verfügbar: ${release.tagName}"
                     if (release.notes.isNotBlank()) {
-                        binding.tvUpdateNotes.text = release.notes
+                        binding.tvUpdateNotes.text = MarkdownRenderer.render(this@MainActivity, release.notes)
                         binding.tvUpdateNotes.visibility = View.VISIBLE
                     } else {
                         binding.tvUpdateNotes.visibility = View.GONE
@@ -622,11 +624,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun promptUpdateDialog(release: ReleaseInfo) {
         if (isFinishing || isDestroyed) return
-        val msg = buildString {
+        val msg = SpannableStringBuilder().apply {
             append("Neue Version ${release.tagName} ist auf GitHub verfügbar.")
             if (release.notes.isNotBlank()) {
                 append("\n\n")
-                append(release.notes)
+                append(MarkdownRenderer.render(this@MainActivity, release.notes))
             }
         }
         AlertDialog.Builder(this)
@@ -774,11 +776,6 @@ class MainActivity : AppCompatActivity() {
                 extraRotationSteps = 0
 
                 binding.cropOverlay.setImageAndQuad(previewBmp, detection.quad)
-                binding.tvCropHint.text = if (detection.confident) {
-                    "Erkannt! ● Gold: Ecken · ● Koralle: Wölbung · 2 Finger: Zoom"
-                } else {
-                    "● Gold: 4 Ecken · ● Koralle: 4 Kantenmitten · 2 Finger: Zoom"
-                }
 
                 setLoading(false)
                 switchStage(Stage.CROP)
