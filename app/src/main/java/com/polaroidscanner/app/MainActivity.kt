@@ -65,7 +65,6 @@ class MainActivity : AppCompatActivity() {
 
     private var currentStage: Stage = Stage.CAMERA
     private var rawCaptureFile: File? = null
-    private var burstCaptureFiles: List<File> = emptyList()
     private var previewCropBitmap: Bitmap? = null
     private var dewarpedBitmap: Bitmap? = null
     private var lastResInfo: CameraResolutionInfo? = null
@@ -120,7 +119,6 @@ class MainActivity : AppCompatActivity() {
     ) { success ->
         val file = rawCaptureFile
         if (success && file != null && file.exists() && file.length() > 0L) {
-            burstCaptureFiles = emptyList()
             processRawImageFile(file)
         }
     }
@@ -164,9 +162,9 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     binding.tvResolutionBadge.text = info.formatCompactBadge()
                     binding.tvSettingsCameraInfo.text = "Aktive Kamera: ${info.formatDetail()}"
-                    // Hide redundant 50MP system-camera button when native >= 40MP or 50MP SR burst is active
+                    // Hide redundant 50MP system-camera button when native Camera2 already runs >= 40MP
                     binding.btnSystemCam50Mp.visibility =
-                        if (info.megapixels >= 40.0 || info.isSuperRes50Mp) View.GONE else View.VISIBLE
+                        if (info.megapixels >= 40.0) View.GONE else View.VISIBLE
                 }
             },
             onZoomChanged = { zoom ->
@@ -730,43 +728,6 @@ class MainActivity : AppCompatActivity() {
             windowManager.defaultDisplay.rotation
         }
 
-        if (cameraController.isSuperResBurstMode()) {
-            val burstFiles = listOf(
-                targetFile,
-                File(cacheDir, "capture_burst_1.jpg"),
-                File(cacheDir, "capture_burst_2.jpg"),
-                File(cacheDir, "capture_burst_3.jpg")
-            )
-            setLoading(true, "50MP Super-Res Aufnahme (1/${burstFiles.size})…")
-            cameraController.capturePhotoBurst(
-                outputFiles = burstFiles,
-                displayRotation = displayRot,
-                onProgress = { idx, total ->
-                    runOnUiThread {
-                        setLoading(true, "50MP Super-Res Aufnahme ($idx/$total)…")
-                    }
-                },
-                callback = { result ->
-                    runOnUiThread {
-                        result.onSuccess { files ->
-                            burstCaptureFiles = files
-                            processRawImageFile(files.first())
-                        }.onFailure { err ->
-                            burstCaptureFiles = emptyList()
-                            setLoading(false)
-                            Toast.makeText(
-                                this,
-                                "Aufnahme fehlgeschlagen: ${err.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }
-            )
-            return
-        }
-
-        burstCaptureFiles = emptyList()
         setLoading(true, "Nehme Polaroid auf…")
         cameraController.capturePhoto(targetFile, displayRot) { result ->
             runOnUiThread {
@@ -786,7 +747,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun importGalleryUri(uri: Uri) {
         val targetFile = rawCaptureFile ?: return
-        burstCaptureFiles = emptyList()
         setLoading(true, "Lade Bild…")
         lifecycleScope.launch {
             try {
@@ -896,32 +856,17 @@ class MainActivity : AppCompatActivity() {
     private fun runDewarp(quad: CurvedQuad) {
         val file = rawCaptureFile ?: return
         val preset = selectedAspectPreset()
-        val useMultiFrame = burstCaptureFiles.size >= 2
-        setLoading(
-            true,
-            if (useMultiFrame) "50MP Super-Res Fusion & Entzerrung…"
-            else "Entzerre in voller Auflösung…"
-        )
+        setLoading(true, "Entzerre in voller Auflösung…")
 
         lifecycleScope.launch {
             try {
-                val resultBmp = if (useMultiFrame) {
-                    PolaroidDewarper.dewarpMultiFrame(
-                        imageFiles = burstCaptureFiles,
-                        normalizedQuad = quad,
-                        aspectPreset = preset,
-                        enhance = enhanceEnabled,
-                        extraRotationSteps = extraRotationSteps
-                    )
-                } else {
-                    PolaroidDewarper.dewarp(
-                        imageFile = file,
-                        normalizedQuad = quad,
-                        aspectPreset = preset,
-                        enhance = enhanceEnabled,
-                        extraRotationSteps = extraRotationSteps
-                    )
-                }
+                val resultBmp = PolaroidDewarper.dewarp(
+                    imageFile = file,
+                    normalizedQuad = quad,
+                    aspectPreset = preset,
+                    enhance = enhanceEnabled,
+                    extraRotationSteps = extraRotationSteps
+                )
 
                 val oldBmp = dewarpedBitmap
                 binding.ivDewarpedPreview.setImageBitmap(resultBmp)

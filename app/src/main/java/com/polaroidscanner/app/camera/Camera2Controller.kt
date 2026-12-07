@@ -32,6 +32,7 @@ import android.view.Surface
 import android.view.TextureView
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.min
@@ -41,24 +42,26 @@ data class CameraResolutionInfo(
     val cameraId: String,
     val width: Int,
     val height: Int,
-    val isUltraHighRes: Boolean,
-    val isSuperRes50Mp: Boolean = false
+    val isUltraHighRes: Boolean
 ) {
     val megapixels: Double
         get() = (width.toLong() * height.toLong()) / 1_000_000.0
 
     fun formatCompactBadge(): String {
-        if (isSuperRes50Mp) return "50 MP SR"
-        val mp = megapixels.roundToInt().coerceAtLeast(1)
-        return "$mp MP"
+        return if (megapixels >= 40.0 || megapixels < 10.0) {
+            "${megapixels.roundToInt().coerceAtLeast(1)} MP"
+        } else {
+            val roundedTenths = (megapixels * 10.0).roundToInt() / 10.0
+            if (roundedTenths % 1.0 == 0.0) {
+                "${roundedTenths.toInt()} MP"
+            } else {
+                String.format(Locale.GERMAN, "%.1f MP", roundedTenths)
+            }
+        }
     }
 
     fun formatDetail(): String {
-        if (isSuperRes50Mp) {
-            return "50 MP Super-Res (4× ${width}×${height} Burst-Fusion)"
-        }
-        val mp = megapixels.roundToInt().coerceAtLeast(1)
-        return "$mp MP (${width}×${height})"
+        return "${formatCompactBadge()} (${width}×${height})"
     }
 }
 
@@ -82,7 +85,6 @@ class Camera2Controller(
 ) {
     companion object {
         private const val TAG = "Camera2Controller"
-        private const val HAL_PIXEL_FORMAT_BLOB = 33
         private val ORIENTATIONS = SparseIntArray().apply {
             append(Surface.ROTATION_0, 90)
             append(Surface.ROTATION_90, 0)
@@ -108,7 +110,6 @@ class Camera2Controller(
 
     private var candidates: List<CaptureCandidate> = emptyList()
     private var candidateIndex: Int = 0
-    private var hasVendorHighResSensor: Boolean = false
 
     private var torchEnabled: Boolean = false
     private var zoomRatio: Float = 1.0f
@@ -124,8 +125,6 @@ class Camera2Controller(
     private var pendingCaptureFile: File? = null
 
     fun getPreviewContentRect(): RectF = RectF(previewContentRect)
-
-    fun isSuperResBurstMode(): Boolean = getCurrentResolutionInfo()?.isSuperRes50Mp == true
 
     fun start() {
         if (isStarted) return
@@ -169,13 +168,11 @@ class Camera2Controller(
         val cand = candidates.getOrNull(candidateIndex) ?: return null
         val pixels = cand.size.width.toLong() * cand.size.height.toLong()
         val nativeUltra = cand.tier == ResolutionTier.ULTRA_HIGH_RES_MAX_MAP && pixels >= 35_000_000L
-        val superRes = !nativeUltra && hasVendorHighResSensor && pixels >= 10_000_000L
         return CameraResolutionInfo(
             cameraId = id,
             width = cand.size.width,
             height = cand.size.height,
-            isUltraHighRes = nativeUltra,
-            isSuperRes50Mp = superRes
+            isUltraHighRes = nativeUltra
         )
     }
 
@@ -356,52 +353,6 @@ class Camera2Controller(
         }
     }
 
-    /**
-     * Captures a rapid multi-frame burst at the sensor's highest un-clamped Camera2 resolution
-     * (e.g. 4x 4080x3060 on Samsung's 50MP IMX906) for sub-pixel Super-Resolution fusion.
-     */
-    fun capturePhotoBurst(
-        outputFiles: List<File>,
-        displayRotation: Int,
-        onProgress: (captured: Int, total: Int) -> Unit,
-        callback: (Result<List<File>>) -> Unit
-    ) {
-        if (outputFiles.isEmpty()) {
-            callback(Result.failure(IllegalArgumentException("Keine Zieldateien angegeben.")))
-            return
-        }
-        val captured = ArrayList<File>(outputFiles.size)
-        val total = outputFiles.size
-
-        fun captureNext(index: Int) {
-            if (index >= total) {
-                callback(Result.success(captured))
-                return
-            }
-            onProgress(index + 1, total)
-            capturePhoto(outputFiles[index], displayRotation) { res ->
-                res.onSuccess { file ->
-                    captured.add(file)
-                    val handler = backgroundHandler
-                    if (index + 1 < total && handler != null) {
-                        handler.postDelayed({ captureNext(index + 1) }, 55L)
-                    } else {
-                        captureNext(index + 1)
-                    }
-                }.onFailure { err ->
-                    if (captured.isNotEmpty()) {
-                        Log.w(TAG, "Burst frame ${index + 1}/$total failed, continuing with ${captured.size} frames: ${err.message}")
-                        callback(Result.success(captured))
-                    } else {
-                        callback(Result.failure(err))
-                    }
-                }
-            }
-        }
-
-        captureNext(0)
-    }
-
     private val surfaceTextureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
             if (isStarted) {
@@ -484,11 +435,7 @@ class Camera2Controller(
             }
         }
 
-        // Tier 2 & 3: Standard StreamConfigurationMap (un-clamped native sensor output, e.g. 4080x3060)
-        // Note: Passing Samsung-only vendor sizes (like 8160x6120) directly to ImageReader on non-system
-        // packages causes Android's CameraDeviceClient to silently clamp Stream[1] down to 1920x1440.
-        // Instead, we detect Samsung's 50MP sensor via querySamsungVendorJpegSizes() and run 4-frame
-        // sub-pixel Super-Resolution burst fusion on full un-clamped 4080x3060 frames.
+        // Tier 2 & 3: Standard StreamConfigurationMap (true un-clamped sensor output, e.g. 4080x3060 = 12.5 MP)
         val stdMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         if (stdMap != null) {
             addSizes(stdMap.getHighResolutionOutputSizes(ImageFormat.JPEG), ResolutionTier.STANDARD_HIGH_RES)
@@ -499,41 +446,6 @@ class Camera2Controller(
             compareByDescending<CaptureCandidate> { it.size.width.toLong() * it.size.height.toLong() }
                 .thenBy { it.tier.ordinal }
         )
-    }
-
-    private fun querySamsungVendorJpegSizes(chars: CameraCharacteristics): List<Size> {
-        val result = ArrayList<Size>()
-        val keyNames = listOf(
-            "samsung.android.scaler.availablePictureStreamConfigurations",
-            "samsung.android.scaler.availableTetraPictureStreamConfigurations",
-            "samsung.android.scaler.availableFullPictureStreamConfigurations",
-            "samsung.android.scaler.availableFullTetraPictureStreamConfigurations"
-        )
-        for (name in keyNames) {
-            try {
-                val key = CameraCharacteristics.Key(name, IntArray::class.java)
-                val raw = chars.get(key) ?: continue
-                var i = 0
-                while (i + 3 < raw.size) {
-                    val format = raw[i]
-                    val w = raw[i + 1]
-                    val h = raw[i + 2]
-                    val isInput = raw[i + 3]
-                    val isJpegOrBlob = format == HAL_PIXEL_FORMAT_BLOB || format == ImageFormat.JPEG
-                    if (isJpegOrBlob && isInput == 0 && w >= 4000 && h >= 3000) {
-                        val pixels = w.toLong() * h.toLong()
-                        if (pixels > 20_000_000L) {
-                            result.add(Size(w, h))
-                        }
-                    }
-                    i += 4
-                }
-            } catch (_: Exception) {
-                // Vendor tag not present on non-Samsung devices
-            }
-        }
-        return result.distinctBy { "${it.width}x${it.height}" }
-            .sortedByDescending { it.width.toLong() * it.height.toLong() }
     }
 
     @SuppressLint("MissingPermission")
@@ -551,7 +463,6 @@ class Camera2Controller(
             val chars = cameraManager.getCameraCharacteristics(camId)
             activeCameraId = camId
             activeCharacteristics = chars
-            hasVendorHighResSensor = querySamsungVendorJpegSizes(chars).isNotEmpty()
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             candidates = cands
             candidateIndex = 0
@@ -638,7 +549,7 @@ class Camera2Controller(
 
         Log.i(
             TAG,
-            "Trying session cam=$activeCameraId tier=${cand.tier} size=${cand.size.width}x${cand.size.height} vendor50mp=$hasVendorHighResSensor"
+            "Trying session cam=$activeCameraId tier=${cand.tier} size=${cand.size.width}x${cand.size.height}"
         )
 
         try {
@@ -692,7 +603,7 @@ class Camera2Controller(
                     }
                     Log.i(
                         TAG,
-                        "Session configured OK: cam=$activeCameraId tier=${cand.tier} ${cand.size.width}x${cand.size.height} superRes50Mp=${isSuperResBurstMode()}"
+                        "Session configured OK: cam=$activeCameraId tier=${cand.tier} ${cand.size.width}x${cand.size.height}"
                     )
                     captureSession = session
                     try {
